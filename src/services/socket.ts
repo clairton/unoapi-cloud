@@ -13,7 +13,6 @@ import makeWASocket, {
   ConnectionState,
   UserFacingSocketConfig,
   fetchLatestWaWebVersion,
-  MessageRetryMap,
   WAVersion,
   MiscMessageGenerationOptions,
   WAMessage,
@@ -38,6 +37,9 @@ import {
 } from '../defaults'
 import { t } from '../i18n'
 import { SendError } from './send_error'
+import { GetPhoneJid, contentToBaileysKeys, eventToPhoneKeys, toBaileysKey, toPhoneKey } from './baileys_key'
+import NodeCache from 'node-cache'
+import qrcodeTerminal from 'qrcode-terminal'
 
 const EVENTS = [
   'connection.update',
@@ -45,7 +47,7 @@ const EVENTS = [
   'messaging-history.set',
   'chats.upsert',
   'chats.update',
-  'chats.phoneNumberShare',
+  'lid-mapping.update',
   'chats.delete',
   'presence.update',
   'contacts.upsert',
@@ -66,6 +68,8 @@ const EVENTS = [
   'labels.association',
   'offline.preview',
 ]
+
+const EVENTS_WITH_KEYS = ['messages.upsert', 'messages.update', 'messages.delete', 'message-receipt.update', 'messaging-history.set']
 
 export type OnQrCode = (qrCode: string, time: number, limit: number) => Promise<void>
 export type OnNotification = (text: string, important: boolean) => Promise<void>
@@ -149,7 +153,7 @@ export const connect = async ({
   config: Partial<Config>
 }) => {
   let sock: WASocket | undefined = undefined
-  const msgRetryCounterMap: MessageRetryMap = {}
+  const msgRetryCounterCache = new NodeCache({ stdTTL: 60 * 60, useClones: false })
   let whatsappVersion = config.whatsappVersion
   if (!whatsappVersion) {
     // Absolute minimal headers required to bypass anti-bot detection
@@ -200,6 +204,7 @@ export const connect = async ({
         return logout()
       } else {
         logger.debug('QRCode generate... %s of %s', status.attempt, attempts)
+        qrcodeTerminal.generate(event.qr, { small: true })
         return onQrCode(event.qr, status.attempt++, attempts)
       }
     }
@@ -316,8 +321,10 @@ export const connect = async ({
     return reconnect()
   }
 
+  const getPhoneJid: GetPhoneJid = async (lid: string) => sock?.signalRepository?.lidMapping?.getPNForLID(lid)
+
   const getMessage = async (key: proto.IMessageKey): Promise<proto.IMessage | undefined> => {
-    const { remoteJid, id } = key
+    const { remoteJid, id } = await toPhoneKey(key, getPhoneJid)
     logger.debug('load message for jid %s id %s', remoteJid, id)
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const message = await dataStore.loadMessage(remoteJid!, id!)
@@ -445,7 +452,7 @@ export const connect = async ({
       logger.debug(`${phone} is sending message ==> ${id} ${JSON.stringify(message)}`)
       const opts: MiscMessageGenerationOptions = {}
       if (options.quoted) {
-        opts.quoted = options.quoted
+        opts.quoted = { ...options.quoted, key: toBaileysKey(options.quoted.key) }
       }
       if (options.statusJidList) {
         opts.statusJidList = options.statusJidList
@@ -459,7 +466,8 @@ export const connect = async ({
         opts['font'] = 2
       }
       logger.debug('Send baileys from %s to %s -> %s with options %s', phone, id, JSON.stringify(message), JSON.stringify(opts))
-      return sock?.sendMessage(id, message, opts)
+      const response = await sock?.sendMessage(id, contentToBaileysKeys(message), opts)
+      return response?.key ? { ...response, key: await toPhoneKey(response.key, getPhoneJid) } : response
     }
     if (!isValidPhoneNumber(to)) {
       throw new SendError(7, t('invalid_phone_number', to))
@@ -470,7 +478,7 @@ export const connect = async ({
   const read: readMessages = async (keys: WAMessageKey[]) => {
     await validateStatus()
 
-    await sock?.readMessages(keys)
+    await sock?.readMessages(keys.map(toBaileysKey))
     return true
   }
 
@@ -529,24 +537,21 @@ export const connect = async ({
       getMessage,
       shouldIgnoreJid: config.shouldIgnoreJid,
       retryRequestDelayMs: config.retryRequestDelayMs,
-      msgRetryCounterMap,
+      msgRetryCounterCache,
       // patchMessageBeforeSending,
       agent,
       fetchAgent,
       qrTimeout: config.qrTimeoutMs,
-      shouldResendMessageOn475AckError: true
     }
     if (whatsappVersion) {
       socketConfig.version = whatsappVersion
     }
     if (config.connectionType == 'pairing_code') {
-      socketConfig.printQRInTerminal = false
       socketConfig.browser = Browsers.ubuntu('Chrome')
     } else {
       if (!config.ignoreHistoryMessages) {
         browser = Browsers.ubuntu('Desktop')
       }
-      socketConfig.printQRInTerminal = true
       socketConfig.browser = browser
     }
 
@@ -584,11 +589,23 @@ export const connect = async ({
     if (sock) {
       event('connection.update', onConnectionUpdate)
       event('creds.update', verifyAndSaveCreds)
+      // finding a phone number can take time, the queue keeps the message events in the order they came
+      let queue = Promise.resolve()
       sock.ev.process(async (events) => {
         const keys = Object.keys(events)
         for (const i in keys) {
           const key = keys[i]
-          if (eventsMap.has(key)) {
+          if (!eventsMap.has(key)) {
+            continue
+          }
+          if (EVENTS_WITH_KEYS.includes(key)) {
+            queue = queue
+              .then(async () => {
+                const payload = await eventToPhoneKeys(key, events[key], getPhoneJid)
+                eventsMap.get(key)(payload)
+              })
+              .catch((error) => logger.error(error, 'Error on process event %s', key))
+          } else {
             eventsMap.get(key)(events[key])
           }
         }

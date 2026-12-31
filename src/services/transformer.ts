@@ -11,21 +11,6 @@ export const TYPE_MESSAGES_TO_PROCESS_FILE = ['imageMessage', 'videoMessage', 'a
 
 export const TYPE_MESSAGES_MEDIA = ['image', 'audio', 'document', 'video', 'sticker']
 
-const MESSAGE_STUB_TYPE_ERRORS = [
-  'Message absent from node'.toLowerCase(),
-  'Invalid PreKey ID'.toLowerCase(),
-  'Key used already or never filled'.toLowerCase(),
-  'No SenderKeyRecord found for decryption'.toLowerCase(),
-  'No session record'.toLowerCase(),
-  'No matching sessions found for message'.toLowerCase(),
-  'No sender key for'.toLowerCase(),
-  'Cannot create property'.toLowerCase(),
-  'Bad MAC'.toLowerCase(),
-  'failed to decrypt message'.toLowerCase(),
-  'SessionError'.toLowerCase(),
-  'No session found to decrypt message'.toLowerCase(),
-]
-
 export class BindTemplateError extends Error {
   constructor() {
     super('')
@@ -1052,10 +1037,10 @@ export const fromBaileysMessageContent = (phone: string, payload: any, config?: 
 
       case 'messageStubType':
         if (
+          // CIPHERTEXT, baileys could not decrypt the message, the text of the error changes between versions
           payload.messageStubType == 2 &&
           payload.messageStubParameters &&
-          payload.messageStubParameters[0] &&
-          MESSAGE_STUB_TYPE_ERRORS.filter((s) => payload.messageStubParameters[0].toLowerCase().indexOf(s) >= 0).length > 0
+          payload.messageStubParameters[0]
         ) {
           message.text = {
             body: MESSAGE_CHECK_WAAPP || t('failed_decrypt'),
