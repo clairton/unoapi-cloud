@@ -327,7 +327,11 @@ export const connect = async ({
     const { remoteJid, id } = await toPhoneKey(key, getPhoneJid)
     logger.debug('load message for jid %s id %s', remoteJid, id)
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    const message = await dataStore.loadMessage(remoteJid!, id!)
+    let message = await dataStore.loadMessage(remoteJid!, id!)
+    if (!message && key.remoteJid && key.remoteJid !== remoteJid) {
+      // saved before the phone number of the lid was known
+      message = await dataStore.loadMessage(key.remoteJid, id!)
+    }
     return message?.message || undefined
   }
 
