@@ -1038,7 +1038,9 @@ export const fromBaileysMessageContent = (phone: string, payload: any, config?: 
       case 'messageStubType':
         if (
           // CIPHERTEXT, baileys could not decrypt the message, the text of the error changes between versions
+          // a view once message is never sent to linked devices, so there is nothing to retry
           payload.messageStubType == 2 &&
+          !payload.key.isViewOnce &&
           payload.messageStubParameters &&
           payload.messageStubParameters[0]
         ) {

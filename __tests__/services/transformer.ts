@@ -1606,6 +1606,24 @@ describe('service transformer', () => {
     }
   })
 
+  test('fromBaileysMessageContent with withheld view once message is not a decrypt error', async () => {
+    const input = {
+      key: { remoteJid: '554988290955@s.whatsapp.net', fromMe: false, id: 'abc', isViewOnce: true },
+      messageStubType: 2,
+      messageStubParameters: ['Message absent from node', 'view_once'],
+    }
+    expect(fromBaileysMessageContent('5549998360838', input)[0]).toBeNull()
+  })
+
+  test('fromBaileysMessageContent with other absent message is a decrypt error', async () => {
+    const input = {
+      key: { remoteJid: '554988290955@s.whatsapp.net', fromMe: false, id: 'abc' },
+      messageStubType: 2,
+      messageStubParameters: ['Message absent from node'],
+    }
+    expect(() => fromBaileysMessageContent('5549998360838', input)).toThrow(DecryptError)
+  })
+
   test('isValidPhoneNumber return false when 8 digits phone brazilian', async () => {
     expect(isValidPhoneNumber('554988290955')).toEqual(false)
   })
